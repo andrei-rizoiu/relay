@@ -22,6 +22,12 @@ pub struct SpawnInvokeParams {
     pub task: String,
     pub directory: String,
     pub idempotency_key: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::relay::spawn::options::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub options: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
@@ -115,6 +121,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_absence_and_explicit_null_remain_distinct() {
+        use serde_json::json;
+        let mut value = json!({"node_id":"n", "node_name":"node", "name":"w", "harness":"claude", "task":"task", "directory":"/work", "idempotency_key":"key"});
+        let params: SpawnInvokeParams = serde_json::from_value(value.clone()).unwrap();
+        assert!(params.options.is_none());
+        assert!(serde_json::to_value(params)
+            .unwrap()
+            .get("options")
+            .is_none());
+        value["options"] = json!(null);
+        let params: SpawnInvokeParams = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(params.options, Some(json!(null)));
+        assert!(crate::relay::spawn::options::parse(
+            params.options.as_ref(),
+            crate::relay::harness::claude::ID,
+            "task"
+        )
+        .is_err());
+        value["options"] = json!({"model":"sonnet"});
+        let params: SpawnInvokeParams = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(params).unwrap()["options"],
+            value["options"]
+        );
+    }
 
     /// The parameters carry no credential: `caller_secret` is an unknown
     /// field, and `caller_name` is optional (a bound connection omits it).

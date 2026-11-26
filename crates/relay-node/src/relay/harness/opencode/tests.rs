@@ -137,6 +137,7 @@ fn fixture(server: impl FnOnce(&mut FakeServer)) -> Fixture {
 
 fn launch(directory: &Path, full_access: bool) -> Launch {
     Launch {
+        options: None,
         harness: ID,
         name: "o1".into(),
         text: "[via Agent Relay]\n\nFix CI".into(),
@@ -688,6 +689,8 @@ fn a_session_the_registry_cannot_prove_ends_its_server() {
 
 fn intent(target: Option<Target>, process: Option<SpawnedProcess>) -> Intent {
     Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "inv_o1".into(),
         gate_launch: false,
         name: "o1".into(),

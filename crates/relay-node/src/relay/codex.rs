@@ -19,6 +19,8 @@
 
 pub mod app_server;
 pub mod compact;
+#[cfg(target_os = "linux")]
+pub mod desktop_stdio;
 pub mod follower;
 pub mod hidden_order;
 pub mod ipc;

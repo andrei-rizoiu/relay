@@ -256,6 +256,10 @@ pub(crate) fn await_ended<F: SpawnFacet + ?Sized>(
 /// Starting agents headless and watching them: the per-harness half of the
 /// spawn module's `Spawner` and `Observe`. Every method may block.
 pub trait SpawnFacet: Send + Sync {
+    /// Evidence of a completed turn, changing after each subsequent turn.
+    fn idle_epoch(&self, _target: &crate::relay::store::Target) -> Option<String> {
+        None
+    }
     /// Whether `target`, a session a spawn saved, is one this harness
     /// started: alive, stop and observe are asked of the facet that owns it.
     fn owns(&self, target: &Target) -> bool;

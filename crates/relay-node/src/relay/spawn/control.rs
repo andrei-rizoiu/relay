@@ -526,6 +526,17 @@ async fn invoke(
     }
     let harness =
         crate::relay::harness::HarnessId::from_name(&params.harness).ok_or_else(invalid)?;
+    let options = super::options::parse(params.options.as_ref(), harness, &params.task)
+        .map_err(RpcError::invalid_params)?;
+    if let Some(options) = &options {
+        let claude = crate::relay::claude::ClaudeConfig::from_env(
+            &|key| std::env::var(key).ok(),
+            &core.config.home,
+        );
+        options
+            .validate_runtime(core.spawn_settings().full_access(harness), &claude.home)
+            .map_err(RpcError::invalid_params)?;
+    }
     if params.task.trim().is_empty()
         || params.task.len() > 64 * 1024
         || !std::path::Path::new(&params.directory).is_absolute()
@@ -553,6 +564,11 @@ async fn invoke_as(
 ) -> Result<SpawnControlInvocation, RpcError> {
     let http = caller.http(workspace)?;
     if let Some(external) = caller.external() {
+        if params.options.is_some() {
+            return Err(RpcError::invalid_params(
+                "Local spawn options require a session caller; the strict service contract does not carry them.",
+            ));
+        }
         scoped_harness(external, &params.harness)?;
         let logical = json!({
             "schema": STRICT_SPAWN_REPLAY_RESUME_SCHEMA,
@@ -621,7 +637,10 @@ async fn invoke_as(
         }
     }
     let directory = params.directory.as_str();
-    let body = json!({"input": {"name": params.name, "cli": params.harness, "task": params.task, "target_node": params.node_name, "worker_cwd": directory, "verify_ready": true}});
+    let mut body = json!({"input": {"name": params.name, "cli": params.harness, "task": params.task, "target_node": params.node_name, "worker_cwd": directory, "verify_ready": true}});
+    if let Some(options) = &params.options {
+        body["input"]["options"] = options.clone();
+    }
     let result: Value = http
         .post(
             "/v1/actions/spawn/invoke",

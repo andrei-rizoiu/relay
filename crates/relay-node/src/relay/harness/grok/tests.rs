@@ -183,6 +183,7 @@ impl World {
 
 fn launch(directory: &Path, full_access: bool) -> Launch {
     Launch {
+        options: None,
         harness: ID,
         name: "g1".into(),
         text: "fix the build".into(),
@@ -673,6 +674,8 @@ fn a_restart_finds_the_session_by_its_record_and_ends_a_half_started_leader() {
         start: LEADER_START,
     };
     let intent = |target: Option<&str>, process: Option<SpawnedProcess>| Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "inv-1".into(),
         gate_launch: false,
         name: "g1".into(),
@@ -1075,6 +1078,8 @@ fn only_a_spawned_grok_takes_messages_through_its_leader() {
     let spawner = RegistrySpawner(crate::relay::harness::Registry::new(adapters));
     let injector = RecordingInjector::default();
     let intent = Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "inv-1".into(),
         gate_launch: false,
         name: "g1".into(),

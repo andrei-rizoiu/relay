@@ -18,6 +18,8 @@ const RECENT_FOLDER_HISTORY: usize = 40;
 /// Where a spawned agent came from, and the process it runs as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_end_seconds: Option<u64>,
     #[serde(rename = "nodeID")]
     pub node_id: String,
     /// Relaycast addresses an agent on a spawn node as `name@<node name>`.

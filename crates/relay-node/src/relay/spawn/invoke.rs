@@ -234,6 +234,13 @@ impl Core {
         launch_credential: &mut Option<Secret>,
     ) -> Result<Value, SpawnError> {
         let settings = self.spawn_settings();
+        if let Some(options) = &request.options {
+            let claude = crate::relay::claude::ClaudeConfig::from_env(
+                &|key| std::env::var(key).ok(),
+                &self.config.home,
+            );
+            options.validate_runtime(settings.full_access(request.harness), &claude.home)?;
+        }
         if !settings.accept {
             return Err("spawn_disabled: spawning is turned off on this computer".into());
         }
@@ -317,6 +324,7 @@ impl Core {
             Some(wire::ApprovalProfile::FullAccess) => true,
             None => settings.full_access(request.harness),
         };
+        let full_access = super::options::full_access(request.options.as_ref(), full_access);
         let workspace = self
             .workspace()
             .ok_or("spawn_failed: this computer has no Agent Relay workspace")?;
@@ -364,6 +372,8 @@ impl Core {
         let mut in_flight = InFlight {
             app_data_dir: self.config.app_data_dir.clone(),
             intent: Intent {
+                sidebar: request.options.as_ref().is_some_and(|o| o.sidebar),
+                idle_end_seconds: request.options.as_ref().and_then(|o| o.idle_end_seconds),
                 invocation_id: request.invocation_id.clone(),
                 // Decided before anything is sent, so a restart mid-launch
                 // finds the agent's relaygate registration was in memory.
@@ -478,6 +488,7 @@ impl Core {
             None => request.task.clone(),
         };
         let launch = Launch {
+            options: request.options.clone(),
             harness: request.harness,
             name: request.name.clone(),
             text: first_text(&request.name, &address, &task, &report),

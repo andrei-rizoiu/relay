@@ -50,6 +50,8 @@ fn registry(adapter: &MuseAdapter, capable: bool) {
 
 fn intent() -> Intent {
     Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "inv_muse".into(),
         gate_launch: false,
         name: "muse-test".into(),

@@ -402,17 +402,29 @@ impl LocalSessions {
             start_ms,
             argv: table.arguments(spawned.pid),
         };
-        codex::app_server::watch::ensure(
-            executable,
-            &self.config.codex.home,
-            &self.config.codex.sqlite_home,
-        );
-        codex::app_server::watch::vouch(
-            thread,
-            &call,
-            &witness,
-            codex::app_server::watch::ANNOUNCE_WAIT,
-        ) && table.process(pid) == Some(*caller)
+        let stdio = {
+            #[cfg(target_os = "linux")]
+            {
+                codex::desktop_stdio::vouch(table, app_server, executable, thread, &call, &witness)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
+        };
+        stdio.unwrap_or_else(|| {
+            codex::app_server::watch::ensure(
+                executable,
+                &self.config.codex.home,
+                &self.config.codex.sqlite_home,
+            );
+            codex::app_server::watch::vouch(
+                thread,
+                &call,
+                &witness,
+                codex::app_server::watch::ANNOUNCE_WAIT,
+            )
+        }) && table.process(pid) == Some(*caller)
             && table.process(spawned.pid) == Some(spawned)
             && table.process(app_server.pid) == Some(*app_server)
     }

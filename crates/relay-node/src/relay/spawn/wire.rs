@@ -568,6 +568,7 @@ pub enum Invoke {
 /// What Cloud asks to start: `spawn_relay_agent`'s input, passed through.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpawnRequest {
+    pub options: Option<super::options::SpawnOptions>,
     pub invocation_id: String,
     pub harness: HarnessId,
     pub name: String,
@@ -703,7 +704,16 @@ pub fn invoke(frame: &Value) -> Option<Result<Invoke, (String, String)>> {
         }
         _ => return fail("spawn_invalid_input: launch_credential is not a launch credential"),
     };
+    let options = match super::options::parse(
+        input.get("options"),
+        harness,
+        input["task"].as_str().unwrap_or_default(),
+    ) {
+        Ok(options) => options,
+        Err(error) => return fail(&error),
+    };
     Some(Ok(Invoke::Spawn(SpawnRequest {
+        options,
         invocation_id,
         harness,
         name,
@@ -1097,6 +1107,7 @@ mod tests {
         assert_eq!(request.name, "w1");
         assert_eq!(request.task, "fix CI");
         assert_eq!(request.directory, Some(PathBuf::from(repo)));
+        assert_eq!(request.options, None);
         assert_eq!(request.fork_from, None);
         assert_eq!(request.approval_profile, Some(ApprovalProfile::Requester));
         // No launch credential sent: none read, a spawn as before.
@@ -1199,6 +1210,32 @@ mod tests {
                 spawn(json!({"name": "planner-fork", "fork_from": source})),
                 Some(Err((_, error))) if error.starts_with("spawn_invalid_input")
             ));
+        }
+    }
+
+    #[test]
+    fn options_survive_the_engine_frame_and_invalid_options_refuse_the_spawn() {
+        let frame = |options: Value| json!({"type":"action.invoke", "invocation_id":"i", "action":"spawn:codex", "input":{"name":"worker", "task":"task", "options":options}});
+        let Some(Ok(Invoke::Spawn(request))) = invoke(&frame(
+            json!({"model":"gpt-6.1-sol", "access":"edit", "hidden":true}),
+        )) else {
+            panic!("spawn")
+        };
+        let options = request.options.unwrap();
+        assert_eq!(options.model.as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(options.hidden, Some(true));
+        for options in [
+            json!({"unknown":1}),
+            json!({"env":{}}),
+            json!({"tools":[]}),
+            json!({"agent":"worker"}),
+            json!(null),
+            json!({"access":"bad"}),
+            json!({"access":"read-only"}),
+        ] {
+            assert!(
+                matches!(invoke(&frame(options)), Some(Err((id, error))) if id == "i" && error.starts_with("spawn_invalid_input:"))
+            );
         }
     }
 

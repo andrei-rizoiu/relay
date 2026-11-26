@@ -5612,9 +5612,10 @@ public struct SpawnInvokeParams: Codable, Equatable, Hashable, Sendable {
     public let name: String
     public let nodeId: String
     public let nodeName: String
+    public let options: JSONValue?
     public let task: String
 
-    public init(callerName: String? = nil, directory: String, harness: String, idempotencyKey: String, name: String, nodeId: String, nodeName: String, task: String) {
+    public init(callerName: String? = nil, directory: String, harness: String, idempotencyKey: String, name: String, nodeId: String, nodeName: String, options: JSONValue? = nil, task: String) {
         self.callerName = callerName
         self.directory = directory
         self.harness = harness
@@ -5622,6 +5623,7 @@ public struct SpawnInvokeParams: Codable, Equatable, Hashable, Sendable {
         self.name = name
         self.nodeId = nodeId
         self.nodeName = nodeName
+        self.options = options
         self.task = task
     }
 
@@ -5633,6 +5635,7 @@ public struct SpawnInvokeParams: Codable, Equatable, Hashable, Sendable {
         case name
         case nodeId = "node_id"
         case nodeName = "node_name"
+        case options
         case task
     }
 
@@ -5645,6 +5648,7 @@ public struct SpawnInvokeParams: Codable, Equatable, Hashable, Sendable {
         self.name = try c.decode(String.self, forKey: .name)
         self.nodeId = try c.decode(String.self, forKey: .nodeId)
         self.nodeName = try c.decode(String.self, forKey: .nodeName)
+        self.options = try c.decodeIfPresent(JSONValue.self, forKey: .options)
         self.task = try c.decode(String.self, forKey: .task)
     }
 
@@ -5657,6 +5661,7 @@ public struct SpawnInvokeParams: Codable, Equatable, Hashable, Sendable {
         try c.encode(self.name, forKey: .name)
         try c.encode(self.nodeId, forKey: .nodeId)
         try c.encode(self.nodeName, forKey: .nodeName)
+        try c.encodeIfPresent(self.options, forKey: .options)
         try c.encode(self.task, forKey: .task)
     }
 }

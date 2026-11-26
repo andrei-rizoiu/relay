@@ -324,6 +324,22 @@ fn invoke_params(core: &Core, harness: &str, directory: &str) -> Value {
     json!({"node_id":"node_local","node_name": crate::relay::spawn::node_name(&core.machine_prefix),"name":"test-new-worker","harness": harness,"task":"do the thing","directory": directory,"idempotency_key":"spawn-test-20261107-0001"})
 }
 
+#[tokio::test]
+async fn service_spawn_options_are_refused_before_any_remote_side_effect() {
+    let relaycast = Relaycast::new();
+    let stub = Stub::new(service(false));
+    let (_home, core) = core_with(Some(stub), &relaycast.base);
+    let directory = tempfile::tempdir().unwrap();
+    let mut params = invoke_params(&core, "codex", directory.path().to_str().unwrap());
+    params["options"] = json!({"model":"gpt-6.2-astra"});
+    let error = bound(&core, "spawn.invoke", params).await.unwrap_err();
+    assert!(
+        error.message.contains("strict service contract"),
+        "{error:?}"
+    );
+    assert!(relaycast.untouched());
+}
+
 fn released() -> Value {
     json!({
         "id":"invocation_release",
@@ -573,6 +589,7 @@ async fn session_callers_are_unchanged_when_a_plugin_is_present() {
     let directory = tempfile::tempdir().unwrap();
     let mut invoke = invoke_params(&core, "codex", directory.path().to_str().unwrap());
     invoke["caller_name"] = json!("test-caller");
+    invoke["options"] = json!({"model":"gpt-6.2-sol","effort":"high"});
     server::call(&core, "spawn.invoke", invoke.clone())
         .await
         .unwrap();
@@ -584,6 +601,10 @@ async fn session_callers_are_unchanged_when_a_plugin_is_present() {
         .await
         .unwrap();
     let requests = served.join().unwrap();
+    assert_eq!(
+        request_body(&requests[1])["input"]["options"],
+        json!({"model":"gpt-6.2-sol","effort":"high"})
+    );
     assert!(requests[0].starts_with("GET /v1/nodes?"));
     assert!(requests[1].starts_with("POST /v1/actions/spawn/invoke "));
     assert!(requests[2].starts_with("GET /v1/nodes?"));

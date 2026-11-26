@@ -33,7 +33,59 @@ const FINISH_WAIT: Duration = Duration::from_secs(60);
 const START_WAIT: Duration = Duration::from_secs(120);
 
 pub fn input_path(logs: &Path, session: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        return input_path_under(
+            logs,
+            session,
+            std::env::var_os("AGENT_RELAY_CLAUDE_INPUT_DIR").as_deref(),
+        );
+    }
+    #[cfg(not(unix))]
     logs.join(format!("{session}.input"))
+}
+
+/// Keep IPC on a filesystem that supports named pipes, without relocating
+/// the transcript. Namespace by log directory so separate profiles cannot
+/// claim one another's input channel for the same session id.
+#[cfg(unix)]
+fn input_path_under(logs: &Path, session: &str, input_dir: Option<&std::ffi::OsStr>) -> PathBuf {
+    use sha2::Digest;
+    use std::os::unix::ffi::OsStrExt;
+    if let Some(directory) = input_dir.map(Path::new).filter(|path| path.is_absolute()) {
+        let namespace = format!("{:x}", sha2::Sha256::digest(logs.as_os_str().as_bytes()));
+        return directory
+            .join(&namespace[..16])
+            .join(format!("{session}.input"));
+    }
+    logs.join(format!("{session}.input"))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn runtime_input_is_separate_from_transcripts_and_profiles() {
+    let logs = Path::new("/profiles/profile-one/spawned-agents");
+    let runtime = std::ffi::OsStr::new("/run/user/1000/relay-inputs");
+    let fifo = input_path_under(logs, "session", Some(runtime));
+    assert!(fifo.starts_with(Path::new(runtime)));
+    assert_eq!(fifo.file_name().unwrap(), "session.input");
+    assert_ne!(
+        fifo,
+        input_path_under(
+            Path::new("/profiles/profile-two/spawned-agents"),
+            "session",
+            Some(runtime)
+        )
+    );
+    assert_eq!(log_path(logs, "session"), logs.join("session.jsonl"));
+    assert_eq!(
+        input_path_under(logs, "session", None),
+        logs.join("session.input")
+    );
+    assert_eq!(
+        input_path_under(logs, "session", Some(std::ffi::OsStr::new("relative"))),
+        logs.join("session.input")
+    );
 }
 
 pub fn log_path(logs: &Path, session: &str) -> PathBuf {

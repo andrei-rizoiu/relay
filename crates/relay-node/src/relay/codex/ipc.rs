@@ -440,10 +440,37 @@ impl Session {
         owner: &str,
         hidden: Option<&str>,
     ) -> Result<Option<String>, IpcError> {
+        self.start_with_params(owner, start_turn_params(thread, text, message_id, hidden))
+    }
+
+    pub fn start_sidebar_turn(
+        &mut self,
+        thread: &str,
+        text: &str,
+        message_id: &str,
+        owner: &str,
+        options: &crate::relay::spawn::options::SpawnOptions,
+    ) -> Result<Option<String>, IpcError> {
+        let mut params = start_turn_params(thread, text, message_id, None);
+        let request = &mut params["turnStart"]["request"];
+        if let Some(model) = &options.model {
+            request["model"] = json!(model);
+        }
+        if let Some(effort) = &options.effort {
+            request["effort"] = json!(effort);
+        }
+        self.start_with_params(owner, params)
+    }
+
+    fn start_with_params(
+        &mut self,
+        owner: &str,
+        params: Value,
+    ) -> Result<Option<String>, IpcError> {
         let source = self.client_id.clone();
         let started = self.request(
             Method::ThreadFollowerStartTurn,
-            start_turn_params(thread, text, message_id, hidden),
+            params,
             &source,
             Some(owner),
             Some(START_TURN_TIMEOUT.as_millis() as u64),

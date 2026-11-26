@@ -50,6 +50,7 @@ pub(super) struct Releasing {
 
 #[derive(Default)]
 pub(super) struct LedgerState {
+    pub(super) idle: HashMap<String, super::idle::IdleClock>,
     /// Invocations holding a place while they start.
     pub(super) reserved: BTreeSet<String>,
     /// Agents Relaycast registered whose launch has not finished, by

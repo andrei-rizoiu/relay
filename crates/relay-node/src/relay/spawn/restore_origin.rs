@@ -84,6 +84,7 @@ pub(super) fn restorable(
     let invocation = matching_invocation(row, remote, node)?;
     let receipt = scope.load(app_data, invocation).ok()??;
     receipt.confirms(&row.name, codex::ID).then(|| SpawnOrigin {
+        idle_end_seconds: None,
         node_id: node.node_id.clone(),
         node_name: node.node_name.clone(),
         invocation_id: invocation.to_owned(),

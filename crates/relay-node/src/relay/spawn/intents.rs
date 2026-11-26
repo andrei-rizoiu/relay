@@ -27,6 +27,10 @@ static HELD: Mutex<Vec<(PathBuf, Intent)>> = Mutex::new(Vec::new());
 /// A spawn between the place it took and its saved registration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_end_seconds: Option<u64>,
     #[serde(rename = "invocationID")]
     pub invocation_id: String,
     pub name: String,
@@ -171,6 +175,7 @@ impl Intent {
             cleared: None,
             gate: None,
             spawn: Some(SpawnOrigin {
+                idle_end_seconds: self.idle_end_seconds,
                 node_id: node_id.to_string(),
                 node_name: node_name.to_string(),
                 invocation_id: self.invocation_id.clone(),
@@ -185,7 +190,7 @@ impl Intent {
                 // and that names the invoking agent, not a person), so the
                 // owner stays unknown. Never read from the input.
                 owner: None,
-                taken_over_at: None,
+                taken_over_at: self.sidebar.then(iso8601_now),
                 // Unconfirmed unless the launch saw the harness take its
                 // task (`with_task`): a spawn kept after a restart never
                 // saw its launch finish.
@@ -495,6 +500,8 @@ pub(super) mod tests {
 
     pub(crate) fn intent(name: &str) -> Intent {
         Intent {
+            sidebar: false,
+            idle_end_seconds: None,
             invocation_id: format!("inv_{name}"),
             gate_launch: false,
             name: name.into(),

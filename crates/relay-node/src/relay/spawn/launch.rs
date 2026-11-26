@@ -35,6 +35,7 @@ pub const SPAWN_LOGS: &str = "spawned-agents";
 /// One agent to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
+    pub options: Option<super::options::SpawnOptions>,
     pub harness: HarnessId,
     pub name: String,
     /// The first message, as the agent reads it.
@@ -129,6 +130,9 @@ impl LaunchError {
 /// Starts and watches spawned agents; the seam that keeps tests from
 /// running Codex or Claude.
 pub trait Spawner: Send + Sync {
+    fn idle_epoch(&self, _target: &Target) -> Option<String> {
+        None
+    }
     /// The harnesses installed on this computer.
     fn available(&self) -> Vec<HarnessId>;
     /// Why `harness`, missing from `available`, cannot be spawned here when
@@ -264,6 +268,9 @@ use directory::directory_error;
 pub(super) use directory::{check_directory, DirectoryError};
 
 impl Spawner for RegistrySpawner {
+    fn idle_epoch(&self, target: &Target) -> Option<String> {
+        self.0.spawner_of(target)?.idle_epoch(target)
+    }
     fn available(&self) -> Vec<HarnessId> {
         self.0
             .adapters()
@@ -380,6 +387,9 @@ impl RegistrySpawner {
 #[cfg(unix)]
 fn make_fifo(path: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
+    if let Some(parent) = path.parent() {
+        crate::relay::paths::socket_directory(parent).map_err(std::io::Error::other)?;
+    }
     let _ = std::fs::remove_file(path);
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::other("a path with a NUL"))?;
@@ -404,7 +414,6 @@ fn make_fifo(path: &Path) -> std::io::Result<()> {
 /// pipe once the agent has ended, never here on success: until then the
 /// core writes later turns into it (`harness::claude::channel`), from this
 /// core or one started after it. A failed start removes it.
-#[cfg(unix)]
 pub(crate) fn start_with_input(
     scope: Option<(&Path, &str)>,
     executable: &Path,
@@ -413,6 +422,29 @@ pub(crate) fn start_with_input(
     log: &Path,
     directory: &Path,
     environment: &BTreeMap<String, String>,
+) -> Result<i32, String> {
+    start_with_input_cleanup(
+        scope,
+        executable,
+        arguments,
+        fifo,
+        log,
+        directory,
+        environment,
+        None,
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn start_with_input_cleanup(
+    scope: Option<(&Path, &str)>,
+    executable: &Path,
+    arguments: &[String],
+    fifo: &Path,
+    log: &Path,
+    directory: &Path,
+    environment: &BTreeMap<String, String>,
+    cleanup: Option<&Path>,
 ) -> Result<i32, String> {
     // A failed attempt removed its pipe, so a retry makes a fresh one.
     make_fifo(fifo).map_err(|error| format!("could not make its input: {error}"))?;
@@ -424,6 +456,7 @@ pub(crate) fn start_with_input(
         log,
         directory,
         environment,
+        cleanup,
     );
     if started.is_err() {
         let _ = std::fs::remove_file(fifo);
@@ -535,7 +568,7 @@ fn direct_program(
 /// ends when the core does. `scope` is a `systemd-run` scope, which Windows
 /// has no counterpart for.
 #[cfg(windows)]
-pub(crate) fn start_with_input(
+pub(crate) fn start_with_input_cleanup(
     scope: Option<(&Path, &str)>,
     executable: &Path,
     arguments: &[String],
@@ -543,6 +576,7 @@ pub(crate) fn start_with_input(
     log: &Path,
     directory: &Path,
     environment: &BTreeMap<String, String>,
+    cleanup: Option<&Path>,
 ) -> Result<i32, String> {
     let _ = scope;
     let opened = |error: std::io::Error| format!("could not open its log: {error}");
@@ -578,11 +612,15 @@ pub(crate) fn start_with_input(
     }
     let exit_file = log.with_extension("exit");
     let held = fifo.clone();
+    let cleanup = cleanup.map(Path::to_path_buf);
     let watched = std::thread::Builder::new()
         .name("spawned-agent-input".into())
         .spawn(move || {
             let status = child.wait();
             held_inputs().remove(&held);
+            if let Some(path) = cleanup {
+                let _ = std::fs::remove_file(path);
+            }
             if let Ok(status) = status {
                 let code = status.code().unwrap_or(-1);
                 let _ = crate::relay::detach::record_exit(&exit_file, &format!("{code}\n"));
@@ -604,9 +642,10 @@ fn start_detached(
     log: &Path,
     directory: &Path,
     environment: &BTreeMap<String, String>,
+    cleanup: Option<&Path>,
 ) -> Result<i32, String> {
     const SCRIPT: &str = r#"umask 077
-fifo=$1; log=$2; exit_file=$3; shift 3
+fifo=$1; log=$2; exit_file=$3; cleanup=$4; shift 4
 (
 "$@" <"$fifo" >"$log" 2>&1 &
 agent=$!
@@ -616,11 +655,14 @@ agent=$!
   while kill -0 "$agent" 2>/dev/null \
     && ! grep -qs ') [ZX] ' "/proc/$agent/stat"; do sleep 5; done
   rm -f "$fifo"
+  if [ -n "$cleanup" ]; then rm -f -- "$cleanup"; fi
 ) </dev/null >/dev/null 2>&1 &
 printf '%s\n' "$agent"
 exec >/dev/null 2>&1
 wait "$agent"
-printf '%s\n' "$?" >"$exit_file.tmp" && command -p mv -f "$exit_file.tmp" "$exit_file"
+status=$?
+if [ -n "$cleanup" ]; then rm -f -- "$cleanup"; fi
+printf '%s\n' "$status" >"$exit_file.tmp" && command -p mv -f "$exit_file.tmp" "$exit_file"
 ) &"#;
     let mut command = match scope {
         Some((systemd_run, unit)) => {
@@ -636,6 +678,7 @@ printf '%s\n' "$?" >"$exit_file.tmp" && command -p mv -f "$exit_file.tmp" "$exit
         .arg(fifo)
         .arg(log)
         .arg(log.with_extension("exit"))
+        .arg(cleanup.unwrap_or_else(|| Path::new("")))
         .arg(executable)
         .args(arguments.iter().map(OsString::from))
         .current_dir(directory)
@@ -1011,6 +1054,7 @@ mod tests {
             &log,
             folder.path(),
             &environment,
+            None,
         )
         .unwrap();
         assert!(pid > 1);
@@ -1160,6 +1204,7 @@ mod tests {
 
         fn launch(harness: crate::relay::harness::HarnessId, directory: &Path) -> Launch {
             Launch {
+                options: None,
                 harness,
                 name: "w1".into(),
                 text: "hi".into(),

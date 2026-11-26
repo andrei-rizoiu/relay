@@ -25,7 +25,10 @@ enum RemovalMode {
     /// sample was measured from. A newer turn, or one still running, keeps it.
     /// An explicit End Agent uses [`RemovalMode::EndSpawned`] and still stops
     /// a leader that is working.
-    IdleGrok { mark: Option<u64> },
+    IdleGrok {
+        mark: Option<u64>,
+    },
+    IdleSpawned,
 }
 
 impl RemovalMode {
@@ -80,6 +83,22 @@ impl Core {
             .await
     }
 
+    pub(crate) async fn end_idle_spawned_agent(
+        &self,
+        registration: &Registration,
+    ) -> Result<(), RpcError> {
+        let _agent = self.lock_spawn_action(&registration.name).await;
+        if self.registration_named(&registration.name)?.agent_id != registration.agent_id {
+            return Ok(());
+        }
+        self.unregister_checked(
+            &registration.name,
+            RemovalMode::IdleSpawned,
+            Some(&registration.agent_id),
+        )
+        .await
+    }
+
     pub(super) async fn unregister_archived(&self, name: &str) -> Result<(), RpcError> {
         self.unregister_with_integrations(name, RemovalMode::Archived)
             .await
@@ -89,6 +108,15 @@ impl Core {
         &self,
         name: &str,
         mode: RemovalMode,
+    ) -> Result<(), RpcError> {
+        self.unregister_checked(name, mode, None).await
+    }
+
+    async fn unregister_checked(
+        &self,
+        name: &str,
+        mode: RemovalMode,
+        expected_agent_id: Option<&str>,
     ) -> Result<(), RpcError> {
         let registration = self.registration_named(name)?;
         let (_changing, _delivering) = removal_guards(
@@ -100,10 +128,21 @@ impl Core {
         .await;
         let registration = self.registration_named(name)?;
         // A delivery in flight through any alias finishes first, too.
+        if expected_agent_id.is_some_and(|id| id != registration.agent_id) {
+            return Ok(());
+        }
         let mut _delivering_aliases = Vec::new();
         for alias in registration.names().into_iter().skip(1) {
             _delivering_aliases.push(self.agent_locks.get(&alias).lock_owned().await);
         }
+        let mode = if mode == RemovalMode::IdleSpawned {
+            if !self.idle_spawn_due(&registration).await {
+                return Ok(());
+            }
+            RemovalMode::EndSpawned
+        } else {
+            mode
+        };
         if !self.prepare_removal(&registration, name, mode).await? {
             return Ok(());
         }

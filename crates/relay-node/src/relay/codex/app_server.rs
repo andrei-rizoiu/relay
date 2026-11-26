@@ -8,6 +8,7 @@ mod delivery;
 mod hook_trust;
 mod mcp_reload;
 pub mod recovery;
+pub mod sidebar;
 mod websocket;
 pub use delivery::{send_if_loaded, send_spawned, send_to_spawned};
 pub(crate) use hook_trust::refresh_hook_trust;
@@ -390,6 +391,7 @@ pub struct StartedThread {
 /// What a thread start does beyond starting the thread.
 #[derive(Clone, Copy, Default)]
 pub struct StartOptions<'a> {
+    pub spawn: Option<&'a crate::relay::spawn::options::SpawnOptions>,
     /// Told the thread's id once it is usable, before its first turn, so a
     /// caller that stops in between still knows the thread.
     pub created: Option<&'a dyn Fn(&str)>,
@@ -429,21 +431,19 @@ fn start_thread_state(
     timeout: Duration,
     options: StartOptions<'_>,
 ) -> io::Result<(StartedThread, ClientState)> {
+    let params = thread_start_params(directory, access, options.spawn)?;
     let deadline = Instant::now() + timeout;
     let mut client = Client::open(stream, deadline)?;
-    let sandbox = match access {
-        Access::Workspace => "workspace-write",
-        Access::Full => "danger-full-access",
-    };
     let request = match options.fork {
-        Some(source) => json!({"method": "thread/fork", "id": THREAD_ID, "params": {
-            "threadId": source, "cwd": directory, "approvalPolicy": "on-request",
-            "sandbox": sandbox, "excludeTurns": true,
-        }}),
-        None => json!({"method": "thread/start", "id": THREAD_ID, "params": {
-            "cwd": directory, "approvalPolicy": "on-request", "sandbox": sandbox,
-            "serviceName": "agent-relay-desktop",
-        }}),
+        Some(source) => {
+            let mut params = params;
+            // serviceName belongs to thread/start, not ThreadForkParams.
+            params.as_object_mut().unwrap().remove("serviceName");
+            params["threadId"] = json!(source);
+            params["excludeTurns"] = json!(true);
+            json!({"method": "thread/fork", "id": THREAD_ID, "params": params})
+        }
+        None => json!({"method": "thread/start", "id": THREAD_ID, "params": params}),
     };
     client.send(&request, deadline)?;
     let response = client.response(THREAD_ID, deadline)?;
@@ -459,6 +459,9 @@ fn start_thread_state(
         .filter(|id| !id.is_empty())
         .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Codex returned no thread id"))?
         .to_string();
+    if options.spawn.is_some() {
+        drive::track_idle(&thread_id);
+    }
     if let Some(created) = options.created {
         created(&thread_id);
     }
@@ -469,6 +472,103 @@ fn start_thread_state(
         Err(error) => Err(error),
     };
     Ok((StartedThread { thread_id, turn }, client.into_state()))
+}
+
+pub fn thread_start_params(
+    directory: &str,
+    access: Access,
+    options: Option<&crate::relay::spawn::options::SpawnOptions>,
+) -> io::Result<Value> {
+    use crate::relay::spawn::options::Access as SpawnAccess;
+    // Sandbox policies do not isolate MCP. Per-server start overrides cannot
+    // guarantee isolation across plugin loading and cold thread resumes.
+    if options.is_some_and(|o| o.access == SpawnAccess::ReadOnly) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            crate::relay::spawn::options::CODEX_READ_ONLY_REFUSAL,
+        ));
+    }
+    let (sandbox, approval) = match options.map(|o| o.access) {
+        Some(SpawnAccess::Edit) => ("workspace-write", "on-request"),
+        _ => (
+            match access {
+                Access::Workspace => "workspace-write",
+                Access::Full => "danger-full-access",
+            },
+            "on-request",
+        ),
+    };
+    let mut params = json!({"cwd": directory, "approvalPolicy": approval, "sandbox": sandbox, "serviceName": "agent-relay-desktop"});
+    if let Some(options) = options {
+        if let Some(model) = &options.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &options.effort {
+            params["config"] = json!({"model_reasoning_effort": effort});
+        }
+        if let Some(hidden) = options.hidden {
+            params["ephemeral"] = json!(hidden);
+        }
+    }
+    Ok(params)
+}
+
+#[cfg(test)]
+mod spawn_options_tests {
+    use super::*;
+    use crate::relay::harness::codex;
+    use crate::relay::spawn::options::{parse, CODEX_MODELS};
+
+    #[test]
+    fn absent_options_preserve_the_exact_thread_start_body() {
+        for (access, sandbox) in [
+            (Access::Workspace, "workspace-write"),
+            (Access::Full, "danger-full-access"),
+        ] {
+            assert_eq!(
+                thread_start_params("/work", access, None).unwrap(),
+                json!({"cwd":"/work","approvalPolicy":"on-request","sandbox":sandbox,"serviceName":"agent-relay-desktop"})
+            );
+        }
+    }
+
+    #[test]
+    fn every_codex_option_maps_to_thread_start() {
+        for model in CODEX_MODELS {
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                for hidden in [true, false] {
+                    let o = parse(Some(&json!({"model":model,"effort":effort,"hidden":hidden,"access":"edit","idle_end_seconds":10})), codex::ID, "").unwrap().unwrap();
+                    assert_eq!(
+                        thread_start_params("/work", Access::Full, Some(&o)).unwrap(),
+                        json!({"cwd":"/work","approvalPolicy":"on-request","sandbox":"workspace-write","serviceName":"agent-relay-desktop","model":model,"config":{"model_reasoning_effort":effort},"ephemeral":hidden})
+                    );
+                }
+            }
+        }
+        for (access, sandbox) in [("edit", "workspace-write"), ("full", "danger-full-access")] {
+            let o = parse(Some(&json!({"access":access})), codex::ID, "")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                thread_start_params("/work", Access::Full, Some(&o)).unwrap()["sandbox"],
+                sandbox
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_cannot_build_a_thread_start_request_even_if_parsing_is_bypassed() {
+        let options = crate::relay::spawn::options::SpawnOptions {
+            access: crate::relay::spawn::options::Access::ReadOnly,
+            ..Default::default()
+        };
+        let error = thread_start_params("/work", Access::Full, Some(&options)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            crate::relay::spawn::options::CODEX_READ_ONLY_REFUSAL
+        );
+    }
 }
 
 pub fn start_spawned_thread(
@@ -520,6 +620,7 @@ pub fn archive_thread(
             "Codex refused to archive the thread",
         )));
     }
+    drive::forget_idle(thread_id);
     Ok(())
 }
 
@@ -1100,6 +1201,7 @@ pub(crate) mod tests {
         assert!(!seen.iter().any(|r| r["method"] == "thread/start"));
         let fork = seen.iter().find(|r| r["method"] == "thread/fork").unwrap();
         assert_eq!(fork["params"]["threadId"], THREAD);
+        assert!(fork["params"].get("serviceName").is_none());
         assert_eq!(fork["params"]["cwd"], "/tmp/repo");
         assert_eq!(fork["params"]["sandbox"], "danger-full-access");
         let turn = seen.iter().find(|r| r["method"] == "turn/start").unwrap();

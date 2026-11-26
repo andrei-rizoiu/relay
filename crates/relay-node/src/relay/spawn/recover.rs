@@ -315,6 +315,7 @@ impl Core {
         workspace: &Workspace,
     ) -> bool {
         let request = wire::SpawnRequest {
+            options: None,
             invocation_id: intent.invocation_id.clone(),
             name: intent.name.clone(),
             harness: intent.harness,

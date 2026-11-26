@@ -398,6 +398,7 @@ mod tests {
 
     fn request(directory: Option<&Path>) -> SpawnRequest {
         SpawnRequest {
+            options: None,
             invocation_id: "inv_fork".into(),
             harness: codex::ID,
             name: "planner-fork".into(),

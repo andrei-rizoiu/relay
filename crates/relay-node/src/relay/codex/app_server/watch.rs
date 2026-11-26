@@ -105,7 +105,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    fn new() -> Watch {
+    pub(crate) fn new() -> Watch {
         Watch {
             next_id: FIRST_ID,
             ..Watch::default()
@@ -296,7 +296,7 @@ impl Watch {
             return false;
         };
         let matches = command.thread.eq_ignore_ascii_case(thread)
-            && (spawned.start_ms - command.started_ms).abs() <= START_SKEW_MS
+            && spawned.start_ms.abs_diff(command.started_ms) <= START_SKEW_MS as u64
             && runs_command(&command.argv, &spawned.argv);
         if !matches {
             return false;

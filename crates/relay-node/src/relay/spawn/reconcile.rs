@@ -282,6 +282,21 @@ impl Core {
             self.hub.invalidated(Listing::Agents);
             ledger.changed.notify_one();
         }
+        for registration in &registrations {
+            if self.idle_spawn_due(registration).await {
+                if let Err(error) = self.end_idle_spawned_agent(registration).await {
+                    self.hub.activity(
+                        Level::Warning,
+                        format!(
+                            "Idle end for @{} will retry: {}",
+                            registration.name, error.message
+                        ),
+                    );
+                }
+            }
+        }
+        let ids: HashSet<_> = registrations.iter().map(|r| &r.agent_id).collect();
+        ledger.lock().idle.retain(|id, _| ids.contains(id));
         for (registration, mark) in idle_leaders {
             // A message still queued, or a final answer still owed, keeps
             // the leader. A queue that cannot be read keeps it too: ending

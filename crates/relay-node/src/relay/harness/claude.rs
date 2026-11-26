@@ -27,8 +27,8 @@ use crate::relay::inject::InjectOutcome;
 use crate::relay::process::ProcessTable;
 use crate::relay::spawn::intents::Intent;
 use crate::relay::spawn::launch::{
-    start_scoped_or_plain, start_with_input, stop_process, Launch, LaunchError, Launched, Message,
-    SpawnedProcess, Started, TaskHandoff,
+    start_scoped_or_plain, start_with_input, start_with_input_cleanup, stop_process, Launch,
+    LaunchError, Launched, Message, SpawnedProcess, Started, TaskHandoff,
 };
 use crate::relay::spawn::lifecycle::{self, Observation};
 use crate::relay::spawn::observe::{read_tail, Watched};
@@ -261,6 +261,14 @@ impl HarnessAdapter for ClaudeAdapter {
 }
 
 impl SpawnFacet for ClaudeAdapter {
+    fn idle_epoch(&self, target: &Target) -> Option<String> {
+        let tail = read_tail(&channel::log_path(&self.logs, &target.id), LOG_TAIL)?;
+        tail.split(|b| *b == b'\n')
+            .rev()
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|event| event["type"] == "result")
+            .map(|event| event.to_string())
+    }
     fn owns(&self, target: &Target) -> bool {
         target.kind == SessionKind::ClaudeTerminal
     }
@@ -282,24 +290,58 @@ impl SpawnFacet for ClaudeAdapter {
             environment = agent_environment("claude", environment);
         }
         let mut environment = crate::relay::workspace::without_workspace_key_env(environment);
+        merge_spawn_environment(&mut environment, launch.options.as_ref());
         environment.insert(
             "AGENT_RELAY_SPAWN_INPUT".into(),
             first_message(&launch.text),
         );
         // Its turns' state on its output, so a native turn waits for idle.
         environment.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
-        let arguments = arguments(session_id, launch.fork.as_deref(), launch.full_access);
+        let selection = launch
+            .options
+            .as_ref()
+            .and_then(|o| o.mcp.as_ref())
+            .map(|servers| mcp::load_evaluator(servers))
+            .transpose()
+            .map_err(LaunchError::Failed)?;
+        let mut mcp_file = selection
+            .as_ref()
+            .map(|s| mcp::prepare(s, &mcp::runtime_directory()?))
+            .transpose()
+            .map_err(LaunchError::Failed)?;
+        let mut arguments = arguments_with_options(
+            session_id,
+            launch.fork.as_deref(),
+            launch.full_access,
+            launch.options.as_ref(),
+        );
+        if let (Some(selection), Some(file)) = (&selection, &mcp_file) {
+            mcp::append_arguments(&mut arguments, selection, &file.path);
+        }
         let unit = crate::relay::spawn::launch::scope_unit(session_id);
         let start = |scope: Option<(&Path, &str)>| {
-            start_with_input(
-                scope,
-                &executable,
-                &arguments,
-                &fifo,
-                &log,
-                &launch.directory,
-                &environment,
-            )
+            if let Some(file) = &mcp_file {
+                start_with_input_cleanup(
+                    scope,
+                    &executable,
+                    &arguments,
+                    &fifo,
+                    &log,
+                    &launch.directory,
+                    &environment,
+                    Some(&file.path),
+                )
+            } else {
+                start_with_input(
+                    scope,
+                    &executable,
+                    &arguments,
+                    &fifo,
+                    &log,
+                    &launch.directory,
+                    &environment,
+                )
+            }
         };
         // Without a scope it would end with the core on the next restart;
         // a manager that refuses one still leaves it running until then.
@@ -315,6 +357,9 @@ impl SpawnFacet for ClaudeAdapter {
                 &log,
             ))
         })?;
+        if let Some(file) = &mut mcp_file {
+            file.launched();
+        }
         let target = Target::new(SessionKind::ClaudeTerminal, session_id.clone());
         // Its identity, read once now, is what proves it ours later.
         let launched = self.table.process(pid).map(SpawnedProcess::of);
@@ -418,9 +463,26 @@ impl SpawnFacet for ClaudeAdapter {
 /// prompts, MCP elicitations and dialogs come to the core on its output
 /// (`--permission-prompt-tool stdio`) rather than being refused. Like the
 /// broker's workers it loads the person's own MCP servers and connectors.
-/// A fork resumes `fork`'s transcript into its own new session
-/// (`--fork-session`), leaving the original untouched.
 pub fn arguments(session_id: &str, fork: Option<&str>, full_access: bool) -> Vec<String> {
+    arguments_with_options(session_id, fork, full_access, None)
+}
+
+fn merge_spawn_environment(
+    environment: &mut BTreeMap<String, String>,
+    options: Option<&crate::relay::spawn::options::SpawnOptions>,
+) {
+    if let Some(env) = options.and_then(|options| options.env.as_ref()) {
+        environment.extend(env.clone());
+    }
+}
+
+pub fn arguments_with_options(
+    session_id: &str,
+    fork: Option<&str>,
+    full_access: bool,
+    options: Option<&crate::relay::spawn::options::SpawnOptions>,
+) -> Vec<String> {
+    use crate::relay::spawn::options::Access;
     let mut arguments: Vec<String> = [
         "-p",
         "--input-format",
@@ -439,10 +501,35 @@ pub fn arguments(session_id: &str, fork: Option<&str>, full_access: bool) -> Vec
     if let Some(source) = fork {
         arguments.extend(["--resume".into(), source.into(), "--fork-session".into()]);
     }
-    if full_access {
+    if options.is_some_and(|o| o.access == Access::ReadOnly) {
+        arguments.extend([
+            "--permission-mode".into(),
+            "dontAsk".into(),
+            "--strict-mcp-config".into(),
+        ]);
+    } else if crate::relay::spawn::options::full_access(options, full_access) {
         arguments.push("--dangerously-skip-permissions".into());
     } else {
         arguments.extend(["--permission-mode".into(), "acceptEdits".into()]);
+        if options.is_some_and(|o| o.mcp.is_some()) {
+            arguments.push("--strict-mcp-config".into());
+        }
+    }
+    if let Some(options) = options {
+        for (flag, value) in [
+            ("--model", &options.model),
+            ("--effort", &options.effort),
+            ("--agent", &options.agent),
+        ] {
+            if let Some(value) = value {
+                arguments.extend([flag.into(), value.clone()]);
+            }
+        }
+        if let Some(tools) = &options.tools {
+            arguments.extend(["--tools".into(), tools.join(",")]);
+        } else if options.access == Access::ReadOnly {
+            arguments.extend(["--tools".into(), "Read,Glob,Grep".into()]);
+        }
     }
     arguments
 }
@@ -551,6 +638,7 @@ fn event_state(event: &Value) -> Option<WorkState> {
 
 pub mod channel;
 pub mod handover;
+pub(crate) mod mcp;
 pub mod requests;
 #[cfg(test)]
 mod tests;

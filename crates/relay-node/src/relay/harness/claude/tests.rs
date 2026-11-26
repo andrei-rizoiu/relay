@@ -1,4 +1,112 @@
 use super::*;
+
+#[test]
+fn spawn_options_map_to_exact_claude_argv_and_absence_is_unchanged() {
+    use crate::relay::spawn::options::{parse, CLAUDE_MODELS};
+    use serde_json::json;
+    for full in [true, false] {
+        assert_eq!(
+            arguments_with_options(SESSION, None, full, None),
+            arguments(SESSION, None, full)
+        );
+    }
+    for model in CLAUDE_MODELS {
+        let o = parse(Some(&json!({"model":model})), ID, "")
+            .unwrap()
+            .unwrap();
+        let argv = arguments_with_options(SESSION, None, true, Some(&o));
+        assert!(argv.windows(2).any(|v| v == ["--model", model]));
+        assert!(argv
+            .windows(2)
+            .any(|v| v == ["--permission-mode", "acceptEdits"]));
+        assert!(!argv.contains(&"--dangerously-skip-permissions".into()));
+        assert!(!argv.contains(&"--strict-mcp-config".into()));
+    }
+    for effort in ["low", "medium", "high", "xhigh", "max"] {
+        let o = parse(Some(&json!({"effort":effort})), ID, "")
+            .unwrap()
+            .unwrap();
+        assert!(arguments_with_options(SESSION, None, false, Some(&o))
+            .windows(2)
+            .any(|v| v == ["--effort", effort]));
+    }
+    let o = parse(
+        Some(&json!({"agent":"worker", "access":"read-only", "hidden":true, "idle_end_seconds":5})),
+        ID,
+        "",
+    )
+    .unwrap()
+    .unwrap();
+    let argv = arguments_with_options(SESSION, None, true, Some(&o));
+    assert!(argv.contains(&"--strict-mcp-config".into()));
+    assert!(!argv.contains(&"--mcp-config".into()));
+    for pair in [
+        ["--agent", "worker"],
+        ["--permission-mode", "dontAsk"],
+        ["--tools", "Read,Glob,Grep"],
+    ] {
+        assert!(argv.windows(2).any(|v| v == pair));
+    }
+    assert!(!argv
+        .iter()
+        .any(|s| s.contains("hidden") || s.contains("idle_end")));
+    let mut custom = o.clone();
+    custom.tools = Some(vec!["Read".into(), "WebFetch".into()]);
+    assert!(arguments_with_options(SESSION, None, true, Some(&custom))
+        .windows(2)
+        .any(|v| v == ["--tools", "Read,WebFetch"]));
+    custom.tools = Some(vec![]);
+    assert!(arguments_with_options(SESSION, None, true, Some(&custom))
+        .windows(2)
+        .any(|v| v == ["--tools", ""]));
+    custom.access = crate::relay::spawn::options::Access::Full;
+    assert!(arguments_with_options(SESSION, None, true, Some(&custom))
+        .contains(&"--dangerously-skip-permissions".into()));
+    custom.hidden = Some(false);
+    let mut same = custom.clone();
+    same.hidden = Some(true);
+    assert_eq!(
+        arguments_with_options(SESSION, None, true, Some(&custom)),
+        arguments_with_options(SESSION, None, true, Some(&same))
+    );
+}
+
+#[test]
+fn spawn_environment_is_merged_without_changing_unrelated_keys() {
+    use crate::relay::spawn::options::parse;
+    let mut env = BTreeMap::from([
+        ("PATH".into(), "/bin".into()),
+        ("EXAMPLE_BATCH".into(), "old".into()),
+    ]);
+    let original = env.clone();
+    merge_spawn_environment(&mut env, None);
+    assert_eq!(env, original);
+    let options = parse(
+        Some(&serde_json::json!({"env":{"EXAMPLE_BATCH":"2", "EXAMPLE_WORKER":"1"}})),
+        ID,
+        "",
+    )
+    .unwrap()
+    .unwrap();
+    merge_spawn_environment(&mut env, Some(&options));
+    assert_eq!(env["PATH"], "/bin");
+    assert_eq!(env["EXAMPLE_BATCH"], "2");
+    assert_eq!(env["EXAMPLE_WORKER"], "1");
+}
+
+#[test]
+fn a_claude_fork_preserves_local_model_and_access_options() {
+    let options = crate::relay::spawn::options::SpawnOptions {
+        model: Some("sonnet".into()),
+        ..Default::default()
+    };
+    let args = arguments_with_options(SESSION, Some("source-session"), true, Some(&options));
+    assert!(args
+        .windows(3)
+        .any(|p| p == ["--resume", "source-session", "--fork-session"]));
+    assert!(args.windows(2).any(|p| p == ["--model", "sonnet"]));
+    assert!(!args.iter().any(|p| p == "--dangerously-skip-permissions"));
+}
 use crate::relay::process::{FakeProcess, FakeProcesses};
 
 const SESSION: &str = "5f7c1f64-8f53-4c33-9d2f-7c1d2f1f0a11";
@@ -131,6 +239,7 @@ fn it_is_offered_where_claude_code_is_installed_and_owns_its_sessions() {
     assert_eq!(claude.detect(), Installed::No);
     let refused = claude.launch(
         &Launch {
+            options: None,
             harness: ID,
             name: "c1".into(),
             text: "hi".into(),

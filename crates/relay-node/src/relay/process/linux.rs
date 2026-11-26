@@ -4,6 +4,8 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 
+pub(crate) const CHATGPT_CODEX: &str = "/usr/lib/chatgpt/resources/codex";
+
 fn proc(pid: i32) -> PathBuf {
     PathBuf::from(format!("/proc/{pid}"))
 }
@@ -73,8 +75,12 @@ impl ProcessTable for SystemProcesses {
                     &crate::relay::codex::mise_data_dir(&|key| std::env::var(key).ok(), &home),
                 )
             }))
-            && fs::metadata(executable)
-                .is_ok_and(|m| (m.uid() == 0 || m.uid() == uid) && m.mode() & 0o022 == 0)
+            && if executable == Path::new(CHATGPT_CODEX) {
+                root_owned_install(executable)
+            } else {
+                fs::metadata(executable)
+                    .is_ok_and(|m| (m.uid() == 0 || m.uid() == uid) && m.mode() & 0o022 == 0)
+            }
     }
 
     fn is_trusted_cursor(&self, executable: &Path) -> bool {
@@ -212,6 +218,22 @@ impl ProcessTable for SystemProcesses {
     }
 }
 
+/// The ChatGPT system package is trusted only at its exact installed path.
+/// Reject symlinks and any component writable by a non-root user.
+fn root_owned_install(executable: &Path) -> bool {
+    executable.ancestors().all(|path| {
+        fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.uid() == 0
+                && meta.mode() & 0o022 == 0
+                && if path == executable {
+                    meta.is_file()
+                } else {
+                    meta.is_dir()
+                }
+        })
+    })
+}
+
 /// Where Cursor's Linux packages put it: the `.deb`/`.rpm` and snap roots,
 /// or a mounted Cursor AppImage (a FUSE mount `/tmp/.mount_Cursor…` that
 /// `mountinfo` lists). A user can mount their own FUSE file system there,
@@ -260,9 +282,10 @@ pub fn in_cursor_install(executable: &Path, mountinfo: &str) -> bool {
 /// thread is also proven by the writer lock that Codex holds
 /// (`codex_process_vouches_for_thread`).
 pub fn in_codex_install(executable: &Path, home: Option<&Path>, codex_home: Option<&Path>) -> bool {
-    const SYSTEM: [&str; 9] = [
+    const SYSTEM: [&str; 10] = [
         "/usr/bin/codex",
         "/usr/local/bin/codex",
+        CHATGPT_CODEX,
         "/usr/lib/node_modules/@openai/",
         "/usr/local/lib/node_modules/@openai/",
         "/opt/",
@@ -441,6 +464,7 @@ mod tests {
         for trusted in [
             "/usr/bin/codex",
             "/usr/local/bin/codex",
+            "/usr/lib/chatgpt/resources/codex",
             "/usr/lib/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/codex/codex",
             "/opt/codex/bin/codex",
             "/home/me/.codex/packages/app-server-daemon/releases/0.171.0-x86_64-unknown-linux-musl/bin/codex",
@@ -454,6 +478,8 @@ mod tests {
         }
         for untrusted in [
             "/tmp/codex",
+            "/usr/lib/chatgpt/other/codex",
+            "/usr/lib/chatgpt/resources/codex/codex",
             "/tmp/x/node_modules/@openai/codex/codex",
             "/dev/shm/codex",
             "/home/me/codex",

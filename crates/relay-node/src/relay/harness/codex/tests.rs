@@ -66,6 +66,7 @@ fn a_fork_reads_an_unarchived_thread_of_any_source() {
 
 fn launch(home: &Path) -> Launch {
     Launch {
+        options: None,
         harness: ID,
         name: "w1".into(),
         text: "hi".into(),
@@ -384,6 +385,8 @@ fn it_owns_codex_threads_only() {
     assert!(!codex.owns(&Target::new(SessionKind::ClaudeTerminal, THREAD)));
     // A thread recorded on the intent is found as it is.
     let intent = Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "inv_w1".into(),
         gate_launch: false,
         name: "w1".into(),

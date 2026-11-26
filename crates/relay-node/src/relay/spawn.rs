@@ -46,6 +46,7 @@ mod failed;
 pub mod fork;
 pub mod handover;
 mod host;
+pub(crate) mod idle;
 pub mod intents;
 mod invoke;
 pub mod launch;
@@ -53,6 +54,7 @@ mod ledger;
 pub mod lifecycle;
 pub mod node;
 pub mod observe;
+pub mod options;
 mod reconcile;
 mod recover;
 mod release;
@@ -282,6 +284,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeSpawner {
+        idle_epoch: Mutex<Option<String>>,
         launched: Mutex<Vec<Launch>>,
         stopped: Mutex<Vec<Target>>,
         /// Every `available` call announces itself when set.
@@ -347,6 +350,9 @@ mod tests {
     }
 
     impl Spawner for FakeSpawner {
+        fn idle_epoch(&self, _: &Target) -> Option<String> {
+            self.idle_epoch.lock().unwrap().clone()
+        }
         fn available(&self) -> Vec<HarnessId> {
             let pause = self.pause_first_available.lock().unwrap().take();
             if let Some(calls) = self.available_calls.lock().unwrap().as_ref() {
@@ -694,6 +700,7 @@ mod tests {
 
     fn request(name: &str) -> SpawnRequest {
         SpawnRequest {
+            options: None,
             invocation_id: format!("inv_{name}"),
             harness: codex::ID,
             name: name.into(),
@@ -1159,6 +1166,7 @@ mod tests {
         assert_eq!(launched.len(), 1);
         assert_eq!(launched[0].directory, PathBuf::from(home.path()));
         assert!(launched[0].full_access);
+        assert!(launched[0].options.is_none());
         assert_eq!(
             launched[0].text,
             format!(
@@ -1266,6 +1274,65 @@ mod tests {
             .as_str()
             .is_some_and(|error| error.starts_with("spawn_full_access_disabled")));
         assert_eq!(spawner.launched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn spawn_options_reach_launch_and_idle_policy_survives_registration() {
+        let home = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(FakeSpawner::default());
+        let core = core(home.path(), spawner.clone());
+        let observer = observed(&core);
+        let options = super::options::parse(Some(&json!({"model":"gpt-6.1-sol", "effort":"high", "access":"edit", "hidden":true, "idle_end_seconds":1})), codex::ID, "task").unwrap();
+        let mut request = request("opts");
+        request.options = options.clone();
+        let (link, sent) = NodeLink::detached(node());
+        let frames = relaycast(link.clone(), sent);
+        let answer = core.clone().answer_spawn(link, request).await;
+        assert!(answer.get("error").is_none(), "{answer}");
+        frames.await.unwrap();
+        let launch = spawner.launched.lock().unwrap()[0].clone();
+        assert_eq!(launch.options, options);
+        assert!(!launch.full_access);
+        let mut registration = named(&core, "opts");
+        assert_eq!(
+            registration.spawn.as_ref().unwrap().idle_end_seconds,
+            Some(1)
+        );
+        assert!(
+            !core.idle_spawn_due(&registration).await,
+            "idle before first completed turn is insufficient"
+        );
+        *spawner.idle_epoch.lock().unwrap() = Some("first-result".into());
+        assert!(!core.idle_spawn_due(&registration).await);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(core.idle_spawn_due(&registration).await);
+        observer.set("opts", ProcessLiveness::Running, WorkState::Working, true);
+        assert!(!core.idle_spawn_due(&registration).await);
+        observer.set("opts", ProcessLiveness::Running, WorkState::Idle, false);
+        assert!(!core.idle_spawn_due(&registration).await);
+        registration.spawn.as_mut().unwrap().taken_over_at = Some("now".into());
+        assert!(!core.idle_spawn_due(&registration).await);
+    }
+
+    #[tokio::test]
+    async fn full_option_is_refused_before_registering_when_node_disallows_it() {
+        let home = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(FakeSpawner::default());
+        let core = core(home.path(), spawner.clone());
+        core.store
+            .update(|store| store.spawn_full_access_codex = Some(false))
+            .unwrap();
+        let mut request = request("opts");
+        request.options =
+            super::options::parse(Some(&json!({"access":"full"})), codex::ID, "task").unwrap();
+        let (link, _sent) = NodeLink::detached(node());
+        let answer = core.clone().answer_spawn(link, request).await;
+        assert!(answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("spawn_invalid_input:"));
+        assert!(spawner.launched.lock().unwrap().is_empty());
+        assert!(core.store.read(|s| s.registrations.is_empty()));
     }
 
     #[tokio::test]
@@ -1854,6 +1921,8 @@ mod tests {
 
     fn interrupted(name: &str, registered: bool, target: Option<Target>) -> intents::Intent {
         intents::Intent {
+            sidebar: false,
+            idle_end_seconds: None,
             invocation_id: format!("inv_{name}"),
             gate_launch: false,
             name: name.into(),

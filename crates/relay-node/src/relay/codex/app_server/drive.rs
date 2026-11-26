@@ -41,6 +41,30 @@ pub fn last_progress(thread: &str) -> Option<i64> {
     progress_times().get(&thread.to_ascii_lowercase()).copied()
 }
 
+fn completed_turns() -> MutexGuard<'static, HashMap<String, Option<String>>> {
+    static COMPLETED: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    locked(COMPLETED.get_or_init(|| Mutex::new(HashMap::new())))
+}
+
+pub fn idle_epoch(thread: &str) -> Option<String> {
+    completed_turns()
+        .get(&thread.to_ascii_lowercase())
+        .cloned()
+        .flatten()
+}
+
+pub fn track_idle(thread: &str) {
+    completed_turns().insert(thread.to_ascii_lowercase(), None);
+}
+
+pub fn tracks_idle(thread: &str) -> bool {
+    completed_turns().contains_key(&thread.to_ascii_lowercase())
+}
+
+pub fn forget_idle(thread: &str) {
+    completed_turns().remove(&thread.to_ascii_lowercase());
+}
+
 pub fn awaiting_input(thread: &str) -> bool {
     let now = Instant::now();
     pending().values().any(|pending| {
@@ -115,6 +139,13 @@ impl Drop for Claim {
 pub fn claim(thread: &str) -> Option<Claim> {
     let key = thread.to_ascii_lowercase();
     let claimed = driving_threads().insert(key.clone());
+    if claimed {
+        // A lost connection during the new turn must not leave an old
+        // completion looking like proof that an ephemeral thread is idle.
+        if let Some(epoch) = completed_turns().get_mut(&key) {
+            *epoch = None;
+        }
+    }
     // Built only once claimed: dropping an unclaimed one would release the
     // holder's claim.
     claimed.then(|| Claim(key))
@@ -621,7 +652,12 @@ fn drive(client: &mut Client<'_>, thread: &str, connection: &str, ended: &Ended)
         {
             progress_times().insert(thread.to_ascii_lowercase(), crate::relay::state::now_ms());
         }
-        completed |= turn_completed(std::mem::take(&mut client.notifications), thread);
+        if turn_completed(std::mem::take(&mut client.notifications), thread) {
+            completed = true;
+            if let Some(epoch) = completed_turns().get_mut(&thread.to_ascii_lowercase()) {
+                *epoch = Some(crate::relay::store::random_uuid());
+            }
+        }
         take_requests(client, thread, connection);
         for (id, result) in settled(connection) {
             if client
@@ -748,6 +784,8 @@ mod tests {
     // already buffered when the driver starts; it must not wait for more.
     #[test]
     fn a_turn_completed_before_the_driver_starts_closes_the_proxy() {
+        track_idle("thread-fast");
+        assert_eq!(idle_epoch("thread-fast"), None);
         let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state = ClientState {
             decoder: super::super::Decoder::default(),
@@ -767,6 +805,11 @@ mod tests {
             assert!(Instant::now() < deadline, "the proxy stayed open");
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert!(idle_epoch("thread-fast").is_some());
+        let next = claim("thread-fast").unwrap();
+        assert_eq!(idle_epoch("thread-fast"), None);
+        drop(next);
+        forget_idle("thread-fast");
     }
 
     // #550 review: a second delivery cannot start a turn while the first is

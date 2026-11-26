@@ -127,6 +127,8 @@ fn restart_finds_only_its_live_host_and_never_adopts_a_reused_pid() {
     let cli = home.path().join("devin");
     std::fs::write(&cli, "").unwrap();
     let intent = Intent {
+        sidebar: false,
+        idle_end_seconds: None,
         invocation_id: "test-invocation".into(),
         gate_launch: false,
         name: "worker".into(),
@@ -316,6 +318,7 @@ fn startup_timeout_stops_owned_acp_child_even_when_it_ignores_stdin_eof() {
     let launch_id = crate::relay::store::random_uuid();
     let error = adapter.launch(
         &Launch {
+            options: None,
             harness: ID,
             name: "timeout-test".into(),
             text: "no task is ever submitted".into(),

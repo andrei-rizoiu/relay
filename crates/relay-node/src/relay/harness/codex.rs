@@ -232,6 +232,9 @@ impl CodexAdapter {
         if app_server::drive::awaiting_input(thread) {
             return (WorkState::Waiting, true);
         }
+        if app_server::drive::tracks_idle(thread) && app_server::drive::driving(thread) {
+            return (WorkState::Working, true);
+        }
         match rollout_path(&self.codex, thread).map(|path| RolloutSummary::load(&path)) {
             Some(Ok(summary)) if summary.active_turn.is_some() => (WorkState::Working, true),
             Some(Ok(_)) => (WorkState::Idle, false),
@@ -287,6 +290,17 @@ impl HarnessAdapter for CodexAdapter {
 }
 
 impl SpawnFacet for CodexAdapter {
+    fn idle_epoch(&self, target: &Target) -> Option<String> {
+        app_server::drive::idle_epoch(&target.id).or_else(|| {
+            let summary = RolloutSummary::load(&rollout_path(&self.codex, &target.id)?).ok()?;
+            if summary.outcomes.is_empty() {
+                return None;
+            }
+            let mut turns: Vec<_> = summary.outcomes.keys().cloned().collect();
+            turns.sort();
+            Some(turns.join(","))
+        })
+    }
     fn owns(&self, target: &Target) -> bool {
         target.kind == SessionKind::Codex
     }
@@ -382,7 +396,7 @@ impl SpawnFacet for CodexAdapter {
             self.start_daemon(&cli);
             let (home, sqlite_home) = (&self.codex.home, &self.codex.sqlite_home);
             let executable = self.proxy_executable(&cli);
-            let stream = self
+            let mut stream = self
                 .runner
                 .proxy_in_home(&executable, home, sqlite_home)
                 .map_err(|error| {
@@ -395,24 +409,34 @@ impl SpawnFacet for CodexAdapter {
             };
             // The thread runs on the person's own app-server with their own
             // configuration, MCP servers included, as the broker's workers do.
-            let started = app_server::start_spawned_thread(
-                stream,
-                &launch.directory.to_string_lossy(),
-                access,
-                &launch.text,
-                &launch.message_id,
-                START_TIMEOUT,
-                app_server::StartOptions {
-                    created: Some(&|thread| {
-                        on_started(
-                            &Target::new(SessionKind::Codex, thread.to_lowercase()),
-                            None,
-                        )
-                    }),
-                    ended: Some(&|thread| self.turn_ended(thread, &launch.message_id)),
-                    fork: launch.fork.as_deref(),
-                },
-            )
+            let started = if launch.options.as_ref().is_some_and(|o| o.sidebar) {
+                app_server::sidebar::start(
+                    stream.as_mut(),
+                    &self.codex.ipc_socket,
+                    launch,
+                    on_started,
+                )
+            } else {
+                app_server::start_spawned_thread(
+                    stream,
+                    &launch.directory.to_string_lossy(),
+                    access,
+                    &launch.text,
+                    &launch.message_id,
+                    START_TIMEOUT,
+                    app_server::StartOptions {
+                        spawn: launch.options.as_ref(),
+                        fork: launch.fork.as_deref(),
+                        created: Some(&|thread| {
+                            on_started(
+                                &Target::new(SessionKind::Codex, thread.to_lowercase()),
+                                None,
+                            )
+                        }),
+                        ended: Some(&|thread| self.turn_ended(thread, &launch.message_id)),
+                    },
+                )
+            }
             .map_err(|error| {
                 LaunchError::Failed(format!("Codex did not start a thread: {error}"))
             })?;

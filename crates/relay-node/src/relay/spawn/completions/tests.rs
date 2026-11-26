@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 
 fn request() -> SpawnRequest {
     SpawnRequest {
+        options: None,
         invocation_id: "inv/original".into(),
         name: "worker".into(),
         harness: codex::ID,
