@@ -1,0 +1,6 @@
+{
+  "mcp_config_source": "/path/to/mcp-config.json",
+  "mcp_filter": "/path/to/mcp-filter",
+  "mcp_servers": ["rag-example", "mail-example", "chat-example"],
+  "spawn_env_keys": ["EXAMPLE_WORKER", "EXAMPLE_BATCH"]
+}

@@ -1,3 +1,4 @@
+mod build_local_config;
 mod build_site;
 mod build_version;
 
@@ -37,6 +38,7 @@ fn git_path(name: &str) -> Option<PathBuf> {
 }
 
 fn main() {
+    build_local_config::embed();
     println!("cargo:rerun-if-env-changed=AGENT_RELAY_PROBE_VERSION");
     println!("cargo:rerun-if-env-changed=AGENT_RELAY_PROBE_BASE_VERSION");
     println!("cargo:rerun-if-env-changed=AGENT_RELAY_PROBE_CHANGELOG");

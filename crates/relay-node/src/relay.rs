@@ -106,6 +106,7 @@ pub mod integrations;
 pub mod leaders;
 pub mod links;
 pub mod local;
+pub mod local_config;
 pub mod local_methods;
 pub mod local_notices;
 pub mod machine;

@@ -95,3 +95,6 @@ __pycache__/
 # Per-harness runtime config written during eval/agent runs — contains live
 # workspace keys and agent tokens; must never be committed.
 /opencode.json
+
+# Build-local settings. These values are embedded in the binary.
+/relay-local.json
