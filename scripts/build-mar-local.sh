@@ -9,7 +9,7 @@ export RELAY_BUILD_ROOT="$task_root"
 export CARGO_HOME="$task_root/cargo-home" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export TMPDIR="$task_root/temp" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export CARGO_PROFILE_DEV_DEBUG=0 RUST_MIN_STACK=16777216
-export AGENT_RELAY_PROBE_VERSION="${AGENT_RELAY_PROBE_VERSION:-18.16.1+mar.3}"
+export AGENT_RELAY_PROBE_VERSION="${AGENT_RELAY_PROBE_VERSION:-18.16.1+mar.4}"
 cd "$repo"
 case ${1:-build} in
   build)

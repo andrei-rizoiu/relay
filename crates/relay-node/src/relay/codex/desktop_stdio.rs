@@ -76,6 +76,15 @@ pub fn maybe_run() -> Option<i32> {
 }
 
 fn observes_stdio(args: &[OsString]) -> bool {
+    // Desktop clients can put repeated global config overrides before the
+    // subcommand. Only consume complete pairs; forward the original argv.
+    let mut args = args;
+    while args.first().is_some_and(|arg| arg == "-c") {
+        let Some(remaining) = args.get(2..) else {
+            return false;
+        };
+        args = remaining;
+    }
     args.first().is_some_and(|arg| arg == "app-server")
         && args
             .get(1)
@@ -315,6 +324,54 @@ mod tests {
 
     const FIRST: &str = "01234567-89ab-4def-8123-456789abcdef";
     const SECOND: &str = "01234567-89ab-4def-8123-456789abcdee";
+
+    #[test]
+    fn chatgpt_global_config_overrides_still_observe_stdio() {
+        for args in [
+            vec!["app-server"],
+            vec!["-c", "features.code_mode_host=true", "app-server"],
+            vec![
+                "-c",
+                "features.code_mode_host=true",
+                "-c",
+                "model=example",
+                "app-server",
+                "--analytics-default-enabled",
+            ],
+        ] {
+            assert!(observes_stdio(
+                &args.into_iter().map(OsString::from).collect::<Vec<_>>()
+            ));
+        }
+    }
+
+    #[test]
+    fn global_overrides_preserve_non_stdio_exclusions() {
+        for command in [
+            vec![],
+            vec!["-c"],
+            vec!["-c", "model=example"],
+            vec!["--help"],
+            vec!["--version"],
+            vec!["exec"],
+            vec!["app-server", "generate-ts"],
+            vec!["app-server", "--help"],
+            vec!["app-server", "-h"],
+            vec!["app-server", "--version"],
+            vec!["app-server", "--print-startup-config"],
+            vec!["app-server", "--listen", "stdio://"],
+            vec!["app-server", "--listen=unix:///example.sock"],
+        ] {
+            for prefix in [vec![], vec!["-c", "features.code_mode_host=true"]] {
+                let args: Vec<_> = prefix
+                    .into_iter()
+                    .chain(command.iter().copied())
+                    .map(OsString::from)
+                    .collect();
+                assert!(!observes_stdio(&args), "{args:?}");
+            }
+        }
+    }
 
     fn item(method: &str, thread: &str, call: &str, command: &str) -> Vec<u8> {
         let mut line = json!({

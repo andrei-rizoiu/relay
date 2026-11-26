@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local builds embed MCP paths, server allow-lists and spawn environment keys from ignored `relay-local.json`, with neutral defaults for other builders.
 - Linux desktop Codex stdio sessions can prove their running commands through an opt-in bridge to the bundled CLI.
 
+### Fixed
+
+- The Codex desktop stdio bridge recognises `app-server` after leading global `-c <value>` options while retaining its non-stdio exclusions.
+
 ## [18.16.1] - 2026-11-25
 
 ### Fixed
